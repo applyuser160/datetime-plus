@@ -30,7 +30,7 @@ jobs:
         run: pip install uv
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --dev
 
       - name: Run tests with coverage
         run: uv run pytest --cov=src --cov-report=json:coverage.json
