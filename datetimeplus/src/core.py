@@ -1,6 +1,7 @@
 import os
 import re
 from datetime import date as base_date, datetime as base_datetime
+from functools import lru_cache
 from typing import Any, Callable, Self, override
 
 # 和暦定義（start_date, era_name, short_name）
@@ -113,6 +114,103 @@ def build_wareki_regex(fmt: str) -> tuple[re.Pattern[str], list[tuple[str, str]]
     return re.compile("^" + pat + "$"), tokens
 
 
+_STRPTIME_REGEX_MAP = {
+    "Y": r"\d{4}",
+    "y": r"\d{2}",
+    "m": r"0[1-9]|1[0-2]",
+    "d": r"0[1-9]|[12]\d|3[01]",
+    "H": r"[01]\d|2[0-3]",
+    "I": r"0[1-9]|1[0-2]",
+    "M": r"[0-5]\d",
+    "S": r"[0-5]\d",
+    "j": r"00[1-9]|0[1-9]\d|[12]\d{2}|3[0-5]\d|36[0-6]",
+    "w": r"[0-6]",
+    "U": r"[0-5]\d",
+    "W": r"[0-5]\d",
+    "p": r"AM|PM",
+    "%": r"%",
+    "_Y": r"\s{3}\d|\s{2}\d{2}|\s\d{3}|\d{4}",
+    "_y": r"\s\d|\d{2}",
+    "_m": r"\s[1-9]|1[0-2]",
+    "_d": r"\s[1-9]|[12]\d|3[01]",
+    "_H": r"\s\d|1\d|2[0-3]",
+    "_I": r"\s[1-9]|1[0-2]",
+    "_M": r"\s\d|[0-5]\d",
+    "_S": r"\s\d|[0-5]\d",
+    "_j": r"\s{2}[1-9]|\s{1}[1-9]\d|[12]\d{2}|3[0-5]\d|36[0-6]",
+    "_w": r"[0-6]",
+    "_U": r"\s\d|[0-5]\d",
+    "_W": r"\s\d|[0-5]\d",
+    "EN": "|".join(map(re.escape, NAME_TO_START)),
+    "E": "|".join(map(re.escape, ABBR_TO_START)),
+    "EY": r"元|[0-9０-９]+",
+    "_EY": r"\s\d|\d{2}",
+    "-Y": r"\d{1,4}",
+    "-y": r"\d{1,2}",
+    "-m": r"[1-9]|1[0-2]",
+    "-d": r"[1-9]|[12]\d|3[01]",
+    "-H": r"\d|1\d|2[0-3]",
+    "-I": r"[1-9]|1[0-2]",
+    "-M": r"\d|[0-5]\d",
+    "-S": r"\d|[0-5]\d",
+    "-j": r"[1-9]|[1-9]\d|[12]\d{2}|3[0-5]\d|36[0-6]",
+    "-w": r"[0-6]",
+    "-U": r"\d|[0-5]\d",
+    "-W": r"\d|[0-5]\d",
+    "-EY": r"\d|\d{2}",
+}
+
+_STRPTIME_DIRECTIVE_RE = re.compile(
+    r"%(?:(EN)|([_-])?(EY)|(E)|([_-])?([YymdWHIMSjUwpa%]))"
+)
+
+
+@lru_cache(maxsize=128)
+def _build_strptime_info(
+    format: str,
+) -> tuple[re.Pattern[str], list[dict[str, str]]]:
+    """Build regex pattern and token list from format string."""
+    pattern = ""
+    last_pos = 0
+    tokens = []
+    group_counters: dict[str, int] = {}
+
+    for m in _STRPTIME_DIRECTIVE_RE.finditer(format):
+        pattern += re.escape(format[last_pos : m.start()])
+        last_pos = m.end()
+
+        m_groups = m.groups()
+        code_en = m_groups[0]
+        is_padded_ey = m_groups[1]
+        code_ey = m_groups[2]
+        code_e = m_groups[3]
+        is_padded_other = m_groups[4]
+        code_other = m_groups[5]
+
+        if code_en:
+            key = "EN"
+        elif code_ey:
+            key = f"{is_padded_ey or ''}EY"
+        elif code_e:
+            key = "E"
+        elif code_other == "%":
+            pattern += "%"
+            continue
+        elif code_other:
+            key = f"{is_padded_other or ''}{code_other}"
+        else:
+            continue
+
+        group_counters[key] = group_counters.get(key, 0) + 1
+        group_name = f"{key}_{group_counters[key]}".replace("-", "hyphen")
+        pattern += f"(?P<{group_name}>{_STRPTIME_REGEX_MAP[key]})"
+        tokens.append({"kind": key, "gname": group_name})
+
+    pattern += re.escape(format[last_pos:])
+    pattern = f"^{pattern}$"
+    return re.compile(pattern), tokens
+
+
 class datetime(base_datetime):
     """extended datetime class"""
 
@@ -178,113 +276,9 @@ class datetime(base_datetime):
     @override
     @classmethod
     def strptime(cls, date_string: str, format: str) -> Self:
-        """Strptime with wareki and padding support.
-
-        Parameters
-        ----------
-        date_string : str
-            The date string to parse.
-        format : str
-            The format string.
-
-        Returns
-        -------
-        Self
-            The parsed datetime object.
-
-        Raises
-        ------
-        ValueError
-            If the date_string and format string do not match.
-        """
-        regex_map = {
-            "Y": r"\d{4}",
-            "y": r"\d{2}",
-            "m": r"0[1-9]|1[0-2]",
-            "d": r"0[1-9]|[12]\d|3[01]",
-            "H": r"[01]\d|2[0-3]",
-            "I": r"0[1-9]|1[0-2]",
-            "M": r"[0-5]\d",
-            "S": r"[0-5]\d",
-            "j": r"00[1-9]|0[1-9]\d|[12]\d{2}|3[0-5]\d|36[0-6]",
-            "w": r"[0-6]",
-            "U": r"[0-5]\d",
-            "W": r"[0-5]\d",
-            "p": r"AM|PM",
-            "%": r"%",
-            "_Y": r"\s{3}\d|\s{2}\d{2}|\s\d{3}|\d{4}",
-            "_y": r"\s\d|\d{2}",
-            "_m": r"\s[1-9]|1[0-2]",
-            "_d": r"\s[1-9]|[12]\d|3[01]",
-            "_H": r"\s\d|1\d|2[0-3]",
-            "_I": r"\s[1-9]|1[0-2]",
-            "_M": r"\s\d|[1-5]\d",
-            "_S": r"\s\d|[1-5]\d",
-            "_j": r"\s{2}[1-9]|\s{1}[1-9]\d|[12]\d{2}|3[0-5]\d|36[0-6]",
-            "_w": r"[0-6]",
-            "_U": r"\s\d|[0-5]\d",
-            "_W": r"\s\d|[0-5]\d",
-            "EN": "|".join(map(re.escape, NAME_TO_START)),
-            "E": "|".join(map(re.escape, ABBR_TO_START)),
-            "EY": r"元|[0-9０-９]+",
-            "_EY": r"\s\d|\d{2}",
-            "-Y": r"\d{1,4}",
-            "-y": r"\d{1,2}",
-            "-m": r"[1-9]|1[0-2]",
-            "-d": r"[1-9]|[12]\d|3[01]",
-            "-H": r"\d|1\d|2[0-3]",
-            "-I": r"[1-9]|1[0-2]",
-            "-M": r"\d|[0-5]\d",
-            "-S": r"\d|[0-5]\d",
-            "-j": r"[1-9]|[1-9]\d|[12]\d{2}|3[0-5]\d|36[0-6]",
-            "-w": r"[0-6]",
-            "-U": r"\d|[0-5]\d",
-            "-W": r"\d|[0-5]\d",
-            "-EY": r"\d|\d{2}",
-        }
-
-        pattern = ""
-        last_pos = 0
-        tokens = []
-        group_counters: dict[str, int] = {}
-
-        for m in re.finditer(
-            r"%(?:(EN)|([_-])?(EY)|(E)|([_-])?([YymdWHIMSjUwpa%]))", format
-        ):
-            pattern += re.escape(format[last_pos : m.start()])
-            last_pos = m.end()
-
-            m_groups = m.groups()
-            code_en = m_groups[0]
-            is_padded_ey = m_groups[1]
-            code_ey = m_groups[2]
-            code_e = m_groups[3]
-            is_padded_other = m_groups[4]
-            code_other = m_groups[5]
-
-            if code_en:
-                key = "EN"
-            elif code_ey:
-                key = f"{is_padded_ey or ''}EY"
-            elif code_e:
-                key = "E"
-            elif code_other == "%":
-                pattern += "%"
-                continue
-            elif code_other:
-                key = f"{is_padded_other or ''}{code_other}"
-            else:
-                continue
-
-            group_counters[key] = group_counters.get(key, 0) + 1
-            group_name = f"{key}_{group_counters[key]}".replace("-", "hyphen")
-            pattern += f"(?P<{group_name}>{regex_map[key]})"
-            tokens.append({"kind": key, "gname": group_name})
-
-        pattern += re.escape(format[last_pos:])
-        pattern = f"^{pattern}$"
-
-        match = re.match(pattern, date_string)
+        """Strptime with wareki and padding support."""
+        compiled_regex, tokens = _build_strptime_info(format)
+        match = compiled_regex.match(date_string)
         if not match:
             msg = f"time data '{date_string}' does not match format '{format}'"
             raise ValueError(msg)
