@@ -1,4 +1,6 @@
+# mypy: disable-error-code="misc"
 import pytest
+
 from core import datetime
 
 
@@ -42,7 +44,7 @@ class TestPadding:
             ),
         ],
     )
-    def test_strftime_padding(self, dt, fmt, expected):
+    def test_strftime_padding(self, dt: datetime, fmt: str, expected: str) -> None:
         assert dt.strftime(fmt) == expected
 
     # strptime tests
@@ -66,7 +68,9 @@ class TestPadding:
             ),
         ],
     )
-    def test_strptime_padding_valid(self, dt_str, fmt, expected_dt):
+    def test_strptime_padding_valid(
+        self, dt_str: str, fmt: str, expected_dt: datetime
+    ) -> None:
         result = datetime.strptime(dt_str, fmt)
         # Compare only the components present in the format string
         if "Y" in fmt or "y" in fmt or "E" in fmt:
@@ -92,6 +96,6 @@ class TestPadding:
             ("R5/1", "%E%_EY/%_d"),
         ],
     )
-    def test_strptime_padding_invalid(self, dt_str, fmt):
+    def test_strptime_padding_invalid(self, dt_str: str, fmt: str) -> None:
         with pytest.raises(ValueError):
             datetime.strptime(dt_str, fmt)
