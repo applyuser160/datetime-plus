@@ -1,3 +1,4 @@
+import os
 import re
 from datetime import date as base_date, datetime as base_datetime
 from typing import Any, Callable, Self, override
@@ -131,13 +132,17 @@ class datetime(base_datetime):
         """
 
         def _handle_padding(m: re.Match[str]) -> str:
-            specifier = m.group(1)
+            specifier = m.group(2)
 
             if specifier == "EY":
-                val = to_wareki(self.date(), "EY") or ""
-                return val.rjust(2)
+                unpadded_val = to_wareki(self.date(), "EY") or ""
+            else:
+                unpadded_val = super(datetime, self).strftime(
+                    f"%{'#' if os.name == 'nt' else '-'}{specifier}"
+                )
 
-            unpadded_val = super(datetime, self).strftime(f"%-{specifier}")
+            if m.group(1) == "-":
+                return unpadded_val
 
             padding_map = {
                 "d": 2,
@@ -149,9 +154,10 @@ class datetime(base_datetime):
                 "U": 2,
                 "W": 2,
                 "y": 2,
-                "w": 2,
+                "w": 1,
                 "j": 3,
                 "Y": 4,
+                "EY": 2,
             }
             width = padding_map.get(specifier)
             if not width:
@@ -159,7 +165,7 @@ class datetime(base_datetime):
 
             return unpadded_val.rjust(width)
 
-        format = re.sub(r"%_([YymdWHIMSjUw]|EY)", _handle_padding, format)
+        format = re.sub(r"%([_-])([YymdWHIMSjUw]|EY)", _handle_padding, format)
 
         masked_format = re.sub(
             pattern=r"%(EN|EY|E)",
@@ -212,16 +218,29 @@ class datetime(base_datetime):
             "_d": r"\s[1-9]|[12]\d|3[01]",
             "_H": r"\s\d|1\d|2[0-3]",
             "_I": r"\s[1-9]|1[0-2]",
-            "_M": r"\s\d|[1-5]\d",
-            "_S": r"\s\d|[1-5]\d",
-            "_j": r"\s{2}[1-9]|\s[1-9]\d|[1-9]\d{2}",
-            "_w": r"\s[0-6]",
-            "_U": r"\s\d|[0-5]\d",
-            "_W": r"\s\d|[0-5]\d",
+            "_M": r"\s\d|[0-5]\d",
+            "_S": r"\s\d|[0-5]\d",
+            "_j": r"\s{2}[1-9]|\s{1}[1-9]\d|[12]\d{2}|3[0-5]\d|36[0-6]",
+            "_w": r"[0-6]",
+            "_U": r"\s{1}\d|[0-5]\d",
+            "_W": r"\s{1}\d|[0-5]\d",
             "EN": "|".join(map(re.escape, NAME_TO_START)),
             "E": "|".join(map(re.escape, ABBR_TO_START)),
             "EY": r"元|[0-9０-９]+",
             "_EY": r"\s\d|\d{2}",
+            "-Y": r"\d{1,4}",
+            "-y": r"\d{1,2}",
+            "-m": r"[1-9]|1[0-2]",
+            "-d": r"[1-9]|[12]\d|3[01]",
+            "-H": r"\d|1\d|2[0-3]",
+            "-I": r"[1-9]|1[0-2]",
+            "-M": r"\d|[0-5]\d",
+            "-S": r"\d|[0-5]\d",
+            "-j": r"[1-9]|[1-9]\d|[12]\d{2}|3[0-5]\d|36[0-6]",
+            "-w": r"[0-6]",
+            "-U": r"\d|[0-5]\d",
+            "-W": r"\d|[0-5]\d",
+            "-EY": r"\d|\d{2}",
         }
 
         pattern = ""
@@ -229,7 +248,9 @@ class datetime(base_datetime):
         tokens = []
         group_counters: dict[str, int] = {}
 
-        for m in re.finditer(r"%(?:(EN)|(_)?(EY)|(E)|(_)?([YymdWHIMSjUwpa%]))", format):
+        for m in re.finditer(
+            r"%(?:(EN)|([_-])?(EY)|(E)|([_-])?([YymdWHIMSjUwpa%]))", format
+        ):
             pattern += re.escape(format[last_pos : m.start()])
             last_pos = m.end()
 
@@ -244,19 +265,19 @@ class datetime(base_datetime):
             if code_en:
                 key = "EN"
             elif code_ey:
-                key = "_EY" if is_padded_ey else "EY"
+                key = f"{is_padded_ey or ''}EY"
             elif code_e:
                 key = "E"
             elif code_other == "%":
                 pattern += "%"
                 continue
             elif code_other:
-                key = f"_{code_other}" if is_padded_other else code_other
+                key = f"{is_padded_other or ''}{code_other}"
             else:
                 continue
 
             group_counters[key] = group_counters.get(key, 0) + 1
-            group_name = f"{key}_{group_counters[key]}"
+            group_name = f"{key}_{group_counters[key]}".replace("-", "hyphen")
             pattern += f"(?P<{group_name}>{regex_map[key]})"
             tokens.append({"kind": key, "gname": group_name})
 
@@ -273,7 +294,11 @@ class datetime(base_datetime):
 
         for i, token in enumerate(tokens):
             if token["kind"] in ("EN", "E"):
-                if i + 1 < len(tokens) and tokens[i + 1]["kind"] in ("EY", "_EY"):
+                if i + 1 < len(tokens) and tokens[i + 1]["kind"] in (
+                    "EY",
+                    "_EY",
+                    "-EY",
+                ):
                     era_gname, year_gname = token["gname"], tokens[i + 1]["gname"]
                     if era_gname in groups and year_gname in groups:
                         era_txt = groups.pop(era_gname)
@@ -292,21 +317,22 @@ class datetime(base_datetime):
 
         for gname, value in groups.items():
             kind, _ = gname.rsplit("_", 1)
+            kind = kind.replace("hyphen", "-")
             value = value.strip()
-            if kind in ("Y", "_Y"):
+            if kind in ("Y", "_Y", "-Y"):
                 data["year"] = int(value)
-            elif kind in ("y", "_y"):
+            elif kind in ("y", "_y", "-y"):
                 year = int(value)
                 data["year"] = 1900 + year if year >= 69 else 2000 + year
-            elif kind in ("m", "_m"):
+            elif kind in ("m", "_m", "-m"):
                 data["month"] = int(value)
-            elif kind in ("d", "_d"):
+            elif kind in ("d", "_d", "-d"):
                 data["day"] = int(value)
-            elif kind in ("H", "_H", "I", "_I"):
+            elif kind in ("H", "_H", "-H", "I", "_I", "-I"):
                 data["hour"] = int(value)
-            elif kind in ("M", "_M"):
+            elif kind in ("M", "_M", "-M"):
                 data["minute"] = int(value)
-            elif kind in ("S", "_S"):
+            elif kind in ("S", "_S", "-S"):
                 data["second"] = int(value)
 
         if "p_1" in groups and "hour" in data:
